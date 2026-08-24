@@ -4,6 +4,17 @@ use rig::providers::openai::{GenericCompletionModel, OpenAIResponsesExt};
 use rig::{agent::Agent, client::CompletionClient, providers::openai};
 use serde_json::json;
 
+/// Build the agent used by the supervisor: no-thinking completion agent with a
+/// system prompt, configured entirely from caller-supplied connection settings.
+pub fn init_agent(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    system_prompt: String,
+) -> Result<Agent<GenericCompletionModel>, anyhow::Error> {
+    init_cenote_agent_nothink(system_prompt, base_url, api_key, model)
+}
+
 pub fn init_cenote_client(
     base_url: &str,
     api_key: &str,
