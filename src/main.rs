@@ -17,9 +17,16 @@ fn env_or(key: &str, default: u32) -> u32 {
         .unwrap_or(default)
 }
 
+fn env_required(key: &str) -> anyhow::Result<String> {
+    std::env::var(key).map_err(|_| anyhow::anyhow!("required environment variable {key} is not set"))
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let agent = init_cenote_agent_nothink(prompts::system())?;
+    let base_url = env_required("RWSI_BASE_URL")?;
+    let model = env_required("RWSI_MODEL")?;
+
+    let agent = init_cenote_agent_nothink(prompts::system(), &base_url, &model)?;
 
     let cfg = supervisor::SupervisorConfig {
         gen_root: PathBuf::from("workspace/gen"),

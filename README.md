@@ -6,8 +6,16 @@ The harness can modify its own  code and tries to bring down the wall clock time
 
 Run with:
 ```bash
+RWSI_BASE_URL=https://openrouter.ai/api/v1 \
+RWSI_MODEL="qwen/qwen3.8-27b" \
 RWSI_GENS=2 RWSI_FIXES=2 RWSI_TOKENS=20000 cargo run --release
 ```
+
+`RWSI_BASE_URL` and `RWSI_MODEL` are required. Optional overrides:
+
+- `RWSI_GENS` — max generations (default 10)
+- `RWSI_FIXES` — max inner-loop fix attempts per stage (default 3)
+- `RWSI_TOKENS` — total token budget (default 100000)
 
 ```text
 […]
@@ -30,4 +38,4 @@ EXPERIMENT LOG:
 [gen 10] plan: Switch from `Vec<bool>` to a bit-packed `Vec<u8>` odd-only sieve to reduce memory bandwidth and improve cache locality. | outcome: PROMOTED: correct, latency 147.65ms (prev best 308.53ms)
 ```
 
-The outcome of the experiment shows that the agent was able to improve the runtime from 308.53 ms (naive baseline) down to 147.65 ms by optimizing for memory bandwith and cache locality. 
+The outcome of the experiment shows that the agent was able to improve the runtime from 308.53 ms (naive baseline) down to 147.65 ms by optimizing for memory bandwidth and cache locality. 
