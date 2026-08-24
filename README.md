@@ -7,11 +7,12 @@ The harness can modify its own  code and tries to bring down the wall clock time
 Run with:
 ```bash
 RWSI_BASE_URL=https://openrouter.ai/api/v1 \
+RWSI_API_KEY="your-api-key" \
 RWSI_MODEL="qwen/qwen3.8-27b" \
 RWSI_GENS=2 RWSI_FIXES=2 RWSI_TOKENS=20000 cargo run --release
 ```
 
-`RWSI_BASE_URL` and `RWSI_MODEL` are required. Optional overrides:
+`RWSI_BASE_URL`, `RWSI_API_KEY`, and `RWSI_MODEL` are required. Optional overrides:
 
 - `RWSI_GENS` — max generations (default 10)
 - `RWSI_FIXES` — max inner-loop fix attempts per stage (default 3)
