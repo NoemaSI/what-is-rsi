@@ -4,30 +4,35 @@ use rig::providers::openai::{GenericCompletionModel, OpenAIResponsesExt};
 use rig::{agent::Agent, client::CompletionClient, providers::openai};
 use serde_json::json;
 
-pub fn init_cenote_client(base_url: &str) -> Result<Client<OpenAIResponsesExt>, anyhow::Error> {
+pub fn init_cenote_client(
+    base_url: &str,
+    api_key: &str,
+) -> Result<Client<OpenAIResponsesExt>, anyhow::Error> {
     let cenote = openai::Client::builder()
         .base_url(base_url)
-        .api_key("NOPE")
+        .api_key(api_key)
         .build()?;
     Ok(cenote)
 }
 
 pub fn init_cenote_completion_model(
     base_url: &str,
+    api_key: &str,
     model: &str,
 ) -> Result<GenericCompletionModel, anyhow::Error> {
-    let cenote = init_cenote_client(base_url).expect("unable to build client");
+    let cenote = init_cenote_client(base_url, api_key).expect("unable to build client");
     Ok(cenote.completions_api().completion_model(model))
 }
 
 pub fn init_cenote_agent(
     system_prompt: String,
     base_url: &str,
+    api_key: &str,
     model: &str,
 ) -> Result<Agent<GenericCompletionModel>, anyhow::Error> {
     let cenote = openai::Client::builder()
         .base_url(base_url)
-        .api_key("NOPE")
+        .api_key(api_key)
         .build()?;
 
     let agent = cenote
@@ -42,11 +47,12 @@ pub fn init_cenote_agent(
 pub fn init_cenote_agent_nothink_builder(
     system_prompt: String,
     base_url: &str,
+    api_key: &str,
     model: &str,
 ) -> Result<AgentBuilder<GenericCompletionModel>, anyhow::Error> {
     let cenote = openai::Client::builder()
         .base_url(base_url)
-        .api_key("NOPE")
+        .api_key(api_key)
         .build()?;
 
     let no_thinking = json!({
@@ -65,9 +71,10 @@ pub fn init_cenote_agent_nothink_builder(
 pub fn init_cenote_agent_nothink(
     system_prompt: String,
     base_url: &str,
+    api_key: &str,
     model: &str,
 ) -> Result<Agent<GenericCompletionModel>, anyhow::Error> {
-    let agent = init_cenote_agent_nothink_builder(system_prompt, base_url, model)?.build();
+    let agent = init_cenote_agent_nothink_builder(system_prompt, base_url, api_key, model)?.build();
     Ok(agent)
 }
 
@@ -75,11 +82,12 @@ pub fn init_cenote_agent_broken(
     system_prompt: String,
     context_documents: Vec<String>,
     base_url: &str,
+    api_key: &str,
     model: &str,
 ) -> Result<Agent<openai::responses_api::GenericResponsesCompletionModel>, anyhow::Error> {
     let cenote = openai::Client::builder()
         .base_url(base_url)
-        .api_key("NOPE")
+        .api_key(api_key)
         .build()?;
 
     let completion_model = cenote.completion_model(model);

@@ -8,7 +8,7 @@ mod validator;
 
 use std::path::PathBuf;
 
-use factory::init_cenote_agent_nothink;
+use factory::init_agent;
 
 fn env_or(key: &str, default: u32) -> u32 {
     std::env::var(key)
@@ -24,9 +24,10 @@ fn env_required(key: &str) -> anyhow::Result<String> {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let base_url = env_required("RWSI_BASE_URL")?;
+    let api_key = env_required("RWSI_API_KEY")?;
     let model = env_required("RWSI_MODEL")?;
 
-    let agent = init_cenote_agent_nothink(prompts::system(), &base_url, &model)?;
+    let agent = init_agent(&base_url, &api_key, &model, prompts::system())?;
 
     let cfg = supervisor::SupervisorConfig {
         gen_root: PathBuf::from("workspace/gen"),
