@@ -1,4 +1,4 @@
-use crate::candidate::{Candidate, Evaluation};
+use crate::candidate::{AttemptRecord, Candidate, Evaluation};
 use crate::evaluator;
 use crate::prompts;
 use crate::validator;
@@ -36,7 +36,7 @@ impl TokenLedger {
 pub struct SupervisorConfig {
     pub gen_root: PathBuf,
     pub baseline_dir: PathBuf,
-    pub input_csv: PathBuf,
+    pub input_file: PathBuf,
     pub expected: PathBuf,
     pub max_generations: u32,
     pub max_fix_attempts: u32,
@@ -55,7 +55,7 @@ pub async fn run(agent: Agent<GenericCompletionModel>, cfg: SupervisorConfig) ->
     // Generation 0: baseline
     let mut current = Candidate::materialize(&cfg.gen_root, 0, &cfg.baseline_dir, None)?;
     let mut current_eval =
-        evaluator::run_benchmark(&current, &cfg.input_csv, &cfg.expected).await?;
+        evaluator::run_benchmark(&current, &cfg.input_file, &cfg.expected).await?;
     current.persist(&current_eval)?;
     println!(
         "[gen 0] baseline: correct={} score={} latency={:.2}ms note={}",
@@ -69,6 +69,16 @@ pub async fn run(agent: Agent<GenericCompletionModel>, cfg: SupervisorConfig) ->
         f64::MAX
     };
 
+    let mut history: Vec<AttemptRecord> = vec![AttemptRecord {
+        gen_id: 0,
+        plan: "(baseline) naive trial division, no sieve".to_string(),
+        outcome: if current_eval.correct {
+            format!("correct, {:.2}ms", current_eval.latency_ms)
+        } else {
+            format!("incorrect: {}", current_eval.note)
+        },
+    }];
+
     // Outer loop: generations 1..=max
     for gen_id in 1..=cfg.max_generations {
         if ledger.exhausted() {
@@ -79,28 +89,56 @@ pub async fn run(agent: Agent<GenericCompletionModel>, cfg: SupervisorConfig) ->
             break;
         }
 
-        // 1. Propose improvement
+        // 1. Plan: one-sentence note of what this attempt will try (before any code)
+        let history_str = prompts::format_history(&history);
+        let plan =
+            match llm_call(&agent, &mut ledger, &prompts::plan_note(&current_eval, &history_str)).await
+            {
+                Ok(p) => p.trim().to_string(),
+                Err(e) => {
+                    println!("[gen {gen_id}] plan call failed: {e} — aborting");
+                    history.push(AttemptRecord {
+                        gen_id: gen_id,
+                        plan: "(plan call failed)".to_string(),
+                        outcome: format!("LLM error: {e}"),
+                    });
+                    break;
+                }
+            };
+        println!("[gen {gen_id}] plan: {plan}");
+
+        // 2. Propose improvement
         let source = current.source_text()?;
-        let improvement_prompt = prompts::improvement(&source, &current_eval);
+        let improvement_prompt = prompts::improvement(&source, &current_eval, &history_str, &plan);
         let proposal = match llm_call(&agent, &mut ledger, &improvement_prompt).await {
             Ok(p) => p,
             Err(e) => {
                 println!("[gen {gen_id}] LLM call failed: {e} — stopping");
+                history.push(AttemptRecord {
+                    gen_id: gen_id,
+                    plan,
+                    outcome: format!("LLM error: {e}"),
+                });
                 break;
             }
         };
 
-        // 2. Materialize new candidate
+        // 3. Materialize new candidate
         let mut candidate =
             Candidate::materialize(&cfg.gen_root, gen_id, &current.dir, Some(current.id))?;
 
-        // 3. Apply proposal (with one retry on malformed JSON)
+        // 4. Apply proposal (with one retry on malformed JSON)
         match candidate.apply_source(&proposal) {
             Ok(()) => {}
             Err(e) => {
                 println!("[gen {gen_id}] proposal invalid: {e} — retrying once");
                 if ledger.exhausted() {
                     println!("[gen {gen_id}] budget exhausted before retry — skipping");
+                    history.push(AttemptRecord {
+                        gen_id: gen_id,
+                        plan,
+                        outcome: format!("invalid JSON: {e}"),
+                    });
                     continue;
                 }
                 let retry_prompt = prompts::repair_instruction(&proposal, &e.to_string());
@@ -108,23 +146,33 @@ pub async fn run(agent: Agent<GenericCompletionModel>, cfg: SupervisorConfig) ->
                     Ok(r) => r,
                     Err(e2) => {
                         println!("[gen {gen_id}] retry LLM call failed: {e2} — skipping");
+                        history.push(AttemptRecord {
+                            gen_id: gen_id,
+                            plan,
+                            outcome: format!("invalid JSON, retry LLM error: {e2}"),
+                        });
                         continue;
                     }
                 };
                 if let Err(e2) = candidate.apply_source(&retry) {
                     println!("[gen {gen_id}] retry still invalid: {e2} — skipping");
+                    history.push(AttemptRecord {
+                        gen_id: gen_id,
+                        plan,
+                        outcome: format!("invalid JSON (retry too): {e2}"),
+                    });
                     continue;
                 }
             }
         }
 
-        // 4. Validate (inner compile/test/benchmark loop)
+        // 5. Validate (inner compile/test/benchmark loop)
         let outcome = match validator::validate(
             &mut candidate,
             &agent,
             &mut ledger,
             cfg.max_fix_attempts,
-            &cfg.input_csv,
+            &cfg.input_file,
             &cfg.expected,
         )
         .await
@@ -134,11 +182,16 @@ pub async fn run(agent: Agent<GenericCompletionModel>, cfg: SupervisorConfig) ->
                 println!("[gen {gen_id}] validation error: {e} — discarding");
                 let eval = Evaluation::error_note(&format!("validation error: {e}"));
                 let _ = candidate.persist(&eval);
+                history.push(AttemptRecord {
+                    gen_id: gen_id,
+                    plan,
+                    outcome: format!("validation error: {e}"),
+                });
                 continue;
             }
         };
 
-        // 5. Persist + promote or discard
+        // 6. Persist + promote or discard
         let eval = match outcome {
             validator::ValidationOutcome::Scored(e) => e,
             validator::ValidationOutcome::Stuck { stage } => {
@@ -148,6 +201,11 @@ pub async fn run(agent: Agent<GenericCompletionModel>, cfg: SupervisorConfig) ->
                 };
                 let _ = candidate.persist(&eval);
                 println!("[gen {gen_id}] stuck at {stage}");
+                history.push(AttemptRecord {
+                    gen_id: gen_id,
+                    plan,
+                    outcome: format!("stuck at {stage} after {} fix attempts", cfg.max_fix_attempts),
+                });
                 continue;
             }
         };
@@ -161,6 +219,14 @@ pub async fn run(agent: Agent<GenericCompletionModel>, cfg: SupervisorConfig) ->
                 "[gen {gen_id}] PROMOTED: correct={} score={} latency={:.2}ms note={}",
                 eval.correct, eval.task_score, eval.latency_ms, eval.note
             );
+            history.push(AttemptRecord {
+                gen_id: gen_id,
+                plan,
+                outcome: format!(
+                    "PROMOTED: correct, latency {:.2}ms (prev best {:.2}ms)",
+                    eval.latency_ms, best_latency
+                ),
+            });
             if eval.correct {
                 best_score = eval.task_score;
                 best_latency = eval.latency_ms;
@@ -172,6 +238,14 @@ pub async fn run(agent: Agent<GenericCompletionModel>, cfg: SupervisorConfig) ->
                 "[gen {gen_id}] discarded: correct={} score={} latency={:.2}ms note={}",
                 eval.correct, eval.task_score, eval.latency_ms, eval.note
             );
+            history.push(AttemptRecord {
+                gen_id: gen_id,
+                plan,
+                outcome: format!(
+                    "discarded: correct={} latency={:.2}ms (best {:.2}ms)",
+                    eval.correct, eval.latency_ms, best_latency
+                ),
+            });
         }
     }
 
@@ -179,6 +253,11 @@ pub async fn run(agent: Agent<GenericCompletionModel>, cfg: SupervisorConfig) ->
     println!("=== done ===");
     println!("best score: {best_score}");
     println!("tokens used: {}/{}", ledger.used, ledger.budget);
+    println!();
+    println!("EXPERIMENT LOG:");
+    for r in &history {
+        println!("{}", r.line());
+    }
     Ok(())
 }
 

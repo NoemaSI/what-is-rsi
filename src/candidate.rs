@@ -55,6 +55,20 @@ pub struct Candidate {
     pub evaluation: Option<Evaluation>,
 }
 
+/// One entry in the experiment log: what was tried and what happened.
+#[derive(Debug, Clone)]
+pub struct AttemptRecord {
+    pub gen_id: u32,
+    pub plan: String,
+    pub outcome: String,
+}
+
+impl AttemptRecord {
+    pub fn line(&self) -> String {
+        format!("[gen {}] plan: {} | outcome: {}", self.gen_id, self.plan, self.outcome)
+    }
+}
+
 impl Candidate {
     /// Copy `source_dir` into `gen_root/{id:04}/`, skipping target/ and evaluation.json.
     pub fn materialize(

@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "csv_task"
+name = "primes_task"
 version = "0.1.0"

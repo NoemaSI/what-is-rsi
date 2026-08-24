@@ -24,7 +24,7 @@ async fn main() -> anyhow::Result<()> {
     let cfg = supervisor::SupervisorConfig {
         gen_root: PathBuf::from("workspace/gen"),
         baseline_dir: PathBuf::from("workspace/baseline"),
-        input_csv: PathBuf::from("workspace/input/sample.csv"),
+        input_file: PathBuf::from("workspace/input/primes.txt"),
         expected: PathBuf::from("workspace/expected/expected.txt"),
         max_generations: env_or("RWSI_GENS", 10),
         max_fix_attempts: env_or("RWSI_FIXES", 3),
