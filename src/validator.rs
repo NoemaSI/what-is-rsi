@@ -1,29 +1,28 @@
 use crate::candidate::{Candidate, Evaluation};
 use crate::compiler;
-use crate::evaluator;
+use crate::evaluator::{self, EvalConfig};
 use crate::prompts;
 use crate::supervisor::{llm_call, TokenLedger};
 use anyhow::Result;
 use rig::agent::Agent;
 use rig::providers::openai::GenericCompletionModel;
-use std::path::Path;
 
 pub enum ValidationOutcome {
     Scored(Evaluation),
-    Stuck { stage: Stage },
+    Stuck { stage: Stage, eval: Evaluation },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Stage {
     Compile,
-    Test,
+    Train,
 }
 
 impl std::fmt::Display for Stage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Stage::Compile => "compile",
-            Stage::Test => "test",
+            Stage::Train => "train",
         })
     }
 }
@@ -33,8 +32,8 @@ pub async fn validate(
     agent: &Agent<GenericCompletionModel>,
     ledger: &mut TokenLedger,
     max_fix_attempts: u32,
-    input: &Path,
-    expected: &Path,
+    eval_cfg: &EvalConfig,
+    gen_id: u32,
 ) -> Result<ValidationOutcome> {
     // Stage 1: compile
     let mut compiled = false;
@@ -57,33 +56,31 @@ pub async fn validate(
     if !compiled {
         return Ok(ValidationOutcome::Stuck {
             stage: Stage::Compile,
+            eval: Evaluation::stuck_at_compile(),
         });
     }
 
-    // Stage 2: tests
-    let mut tests_ok = false;
+    // Stage 2: train + fixed external evaluation (with runtime-fix loop)
+    let mut last_eval = None;
     for _ in 0..=max_fix_attempts {
-        let t = compiler::cargo_test(&candidate.dir).await?;
-        if t.success {
-            tests_ok = true;
-            break;
+        let eval = evaluator::run_candidate(candidate, gen_id, eval_cfg).await?;
+        if eval.trained {
+            return Ok(ValidationOutcome::Scored(eval));
         }
+        let failed_note = eval.note.clone();
+        last_eval = Some(eval);
         if ledger.exhausted() {
             break;
         }
         let source = candidate.source_text()?;
-        let fix = llm_call(agent, ledger, &prompts::test_fix(&source, &t.output)).await?;
+        let fix = llm_call(agent, ledger, &prompts::train_fix(&source, &failed_note)).await?;
         if let Err(e) = candidate.apply_source(&fix) {
-            println!("    [test-fix] bad JSON from LLM: {e}");
+            println!("    [train-fix] bad JSON from LLM: {e}");
         }
     }
-    if !tests_ok {
-        return Ok(ValidationOutcome::Stuck {
-            stage: Stage::Test,
-        });
-    }
-
-    // Stage 3: benchmark
-    let eval = evaluator::run_benchmark(candidate, input, expected).await?;
-    Ok(ValidationOutcome::Scored(eval))
+    let eval = last_eval.unwrap_or_else(Evaluation::stuck_at_train);
+    Ok(ValidationOutcome::Stuck {
+        stage: Stage::Train,
+        eval,
+    })
 }

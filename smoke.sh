@@ -1,0 +1,8 @@
+#!/bin/bash
+MUJOCO_DYNAMIC_LINK_DIR=/Users/korny/Dev/MYZEL/rwrsi/sim-server \
+RWSI_GENS=2 RWSI_FIXES=1 RWSI_TOKENS=60000 \
+RWSI_WORKERS=2 RWSI_UPDATES=10 RWSI_EVAL_EPISODES=8 \
+RWSI_BASE_URL=http://0.0.0.0:9931/v1 \
+RWSI_API_KEY=nope \
+RWSI_MODEL=Qwen-3.8-flash \
+cargo run --release

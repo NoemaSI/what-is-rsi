@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -21,41 +21,9 @@ pub struct CompileResult {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-#[derive(Debug)]
-pub struct TestResult {
-    pub success: bool,
-    pub output: String,
-}
-
 pub async fn cargo_check(dir: &Path) -> Result<CompileResult> {
     let out = run_cargo(&["check", "--message-format=json"], dir).await?;
     Ok(parse_compile(&out))
-}
-
-pub async fn cargo_test(dir: &Path) -> Result<TestResult> {
-    let out = run_cargo(&["test"], dir).await?;
-    let mut s = String::from_utf8_lossy(&out.stdout).to_string();
-    let e = String::from_utf8_lossy(&out.stderr);
-    s.push_str(&e);
-    let tail = tail_chars(&s, 5000);
-    Ok(TestResult {
-        success: out.status.success(),
-        output: tail,
-    })
-}
-
-pub async fn cargo_build_release(dir: &Path) -> Result<PathBuf> {
-    let out = run_cargo(&["build", "--release"], dir).await?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        anyhow::bail!("cargo build --release failed:\n{}", tail_chars(&stderr, 3000));
-    }
-    let name = crate_name(dir)?;
-    let bin = dir.join("target/release").join(&name);
-    if !bin.exists() {
-        anyhow::bail!("binary not found at {}", bin.display());
-    }
-    Ok(bin)
 }
 
 pub fn format_diagnostics(diags: &[Diagnostic]) -> String {
@@ -75,25 +43,6 @@ pub fn format_diagnostics(diags: &[Diagnostic]) -> String {
         s = "compilation failed (no structured diagnostics parsed)".into();
     }
     s
-}
-
-fn crate_name(dir: &Path) -> Result<String> {
-    let toml = std::fs::read_to_string(dir.join("Cargo.toml")).context("reading Cargo.toml")?;
-    for line in toml.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("name") {
-            let rest = rest
-                .trim_start()
-                .trim_start_matches('=')
-                .trim()
-                .trim_matches('"')
-                .trim();
-            if !rest.is_empty() {
-                return Ok(rest.to_string());
-            }
-        }
-    }
-    anyhow::bail!("could not find package name in Cargo.toml")
 }
 
 async fn run_cargo(args: &[&str], dir: &Path) -> Result<std::process::Output> {

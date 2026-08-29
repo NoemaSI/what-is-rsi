@@ -1,22 +1,47 @@
 use crate::candidate::{AttemptRecord, Evaluation};
 
 pub fn system() -> String {
-    r#"You are an expert Rust engineer operating inside an automated code-improvement loop.
+    r#"You are an expert reinforcement-learning engineer operating inside an automated self-improvement loop.
 
 You MUST respond with ONLY a single JSON object and nothing else.
-- Keys: file paths relative to the crate root (e.g. "src/main.rs", "src/sieve.rs", "Cargo.toml")
+- Keys: file paths relative to the crate root (e.g. "src/main.rs", "src/ppo.rs", "Cargo.toml")
 - Values: the COMPLETE new content of that file as a string
 - Include EVERY file of the crate in your answer, even files you did not change.
 - No markdown fences, no commentary, no text before or after the JSON.
 
+The crate is "rl_task": a self-contained RL TRAINING PROGRAM. It trains a policy to land
+a floating object onto a target in a fixed MuJoCo scene, run by an in-process simulator.
+
 Hard constraints on the generated code:
-- The crate may use only the Rust standard library. No external crates.
-- Keep the package name in Cargo.toml as "primes_task".
-- The crate must build with `cargo build --release` and produce a binary named "primes_task".
-- The binary must read a task input file path from argv[1] and print results to stdout.
-- Input file format: line 1 is the literal word PRIMES, line 2 is the upper bound N (decimal integer).
-- Output: every prime number from 2 up to and including N, one prime per line, ascending order.
-- Nothing else on stdout. Errors go to stderr; exit non-zero on error.
+- Keep the package name "rl_task". It must build with `cargo build --release` and run via
+  `cargo run --release`.
+- Allowed dependencies: ONLY what Cargo.toml already declares (anyhow, serde, serde_json,
+  tungstenite, sim-server). Do NOT add or remove dependencies. Never change the sim-server line.
+- Read configuration from these environment variables (defaults shown):
+    WORKERS=4        number of parallel simulation servers
+    UPDATES=200      PPO updates to run
+    BATCH=1024       total environment steps per update (split across workers)
+    BASE_PORT=9700   first WebSocket port to use
+    SCENE=<path>     absolute path to the scene XML
+    SEED=0           RNG seed
+    CKPT_OUT=<path>  where to write the final policy checkpoint
+- Start WORKERS sim servers IN-PROCESS on background threads with
+  sim_server::sim_server::run_server(Some(scene.into()), port, false) for ports
+  BASE_PORT..BASE_PORT+WORKERS-1, then connect with the vendored mujoco_client over
+  ws://127.0.0.1:PORT. Never spawn external processes or binaries.
+- The environment protocol is FIXED: 16-dim observations, 3-dim actions (see src/env.rs).
+  Do not change OBS_DIM, ACT_DIM, or the wire protocol.
+- You may change anything about TRAINING: hyperparameters, network architecture (hidden
+  sizes), reward shaping (the reward computation inside the trainer/env glue), exploration,
+  advantage estimation, curriculum, batching, even replacing PPO with another algorithm.
+- The checkpoint format is FIXED: write the best policy to CKPT_OUT with the exact RSP1
+  save routine in src/ppo.rs (obs_dim=16, act_dim=3, hidden sizes free). The evaluator
+  loads that file with the same loader. Do NOT alter save/load in src/ppo.rs.
+- The process MUST exit by itself when training is done. Runs that exceed the time limit
+  are killed and score zero. Budget your UPDATES accordingly.
+- Success is measured EXTERNALLY by a fixed evaluator (deterministic policy + small
+  observation noise, landing criterion fixed). Reward hacking helps nothing: only actual
+  landing behavior raises the score. Always write the checkpoint, even early.
 "#
     .to_string()
 }
@@ -33,55 +58,33 @@ pub fn format_history(history: &[AttemptRecord]) -> String {
 /// writing any code. This note is recorded in the experiment log.
 pub fn plan_note(eval: &Evaluation, history: &str) -> String {
     format!(
-        r#"You are about to propose one improvement to this crate (which finds all primes from 2 up to a bound N and prints them one per line).
+        r#"You are about to propose one improvement to an RL training program (rl_task) that trains a policy to land a floating object on a target in a fixed MuJoCo scene.
 
-CURRENT BEST:
-  correct: {}
-  latency_ms: {:.2}
+CURRENT BEST TRAINING PROGRAM:
+  landed_rate: {:.4}   (fraction of fixed evaluation episodes that land on target)
+  mean_len: {:.1}      (mean episode length of the evaluator; lower is better on ties)
   note: {}
 
 PAST ATTEMPTS:
 {}
 
-In ONE short sentence (max ~30 words), state the single concrete change you will now implement to make the program faster while keeping its output byte-identical. Name the specific technique (e.g. "replace trial division with an odd-only sieve of Eratosthenes"). Reply with ONLY that one sentence — no JSON, no code, no preamble.
+In ONE short sentence (max ~30 words), state the single concrete change you will now make to the TRAINING CODE (algorithm, hyperparameters, reward shaping, architecture, parallelism) to raise landed_rate. Name the specific technique. Reply with ONLY that one sentence — no JSON, no code, no preamble.
 "#,
-        eval.correct, eval.latency_ms, eval.note, history
+        eval.landed_rate, eval.mean_len, eval.note, history
     )
-}
-
-pub fn initial_task() -> String {
-    r#"Implement a Rust binary crate named "primes_task" that prints all prime numbers from 2 up to a given bound N.
-
-Input: a file whose path is given as the first command-line argument (argv[1]).
-File format:
-    PRIMES
-    N
-where N is a decimal integer (>= 2) on the second line. Any trailing lines are ignored.
-
-Output: every prime p with 2 <= p <= N, one per line, ascending.
-Nothing else on stdout. Errors go to stderr, exit code 1.
-
-File structure (all files required):
-- Cargo.toml
-- src/main.rs
-- src/input.rs
-- src/sieve.rs
-
-Return the JSON object with all four files.
-"#
-    .to_string()
 }
 
 pub fn improvement(source: &str, eval: &Evaluation, history: &str, plan: &str) -> String {
     format!(
-        r#"Here is the current crate source, its most recent evaluation, and the log of prior attempts.
+        r#"Here is the current rl_task crate source, its most recent evaluation, and the log of prior attempts.
 
-EVALUATION:
+EVALUATION (of the policy this training program produced):
   compiles: {}
-  tests_passed: {}
-  correct: {}
-  task_score: {}
-  latency_ms: {:.2}
+  trained: {}
+  landed_rate: {:.4}
+  mean_len: {:.1}
+  train_secs: {:.1}
+  eval_secs: {:.1}
   note: {}
 
 PAST ATTEMPTS (what was already tried, in order):
@@ -93,24 +96,26 @@ PLANNED FOR THIS ATTEMPT:
 CURRENT SOURCE:
 {}
 
-TASK: Implement the planned change (or a better one if you see a clearly superior option). Priorities in order:
-1. Correctness — must keep printing the exact same list of primes for any valid input.
-2. Performance — the benchmark is wall-clock time of one release-mode run over the whole range
-   (e.g. 2..=1,000,000). Faster is better. Do not repeat an approach already shown in PAST ATTEMPTS
-   unless you can argue why it failed before and how this variant fixes it.
-3. Code quality — cleaner structure, better naming, no dead code.
+TASK: Implement the planned change (or a better one if you see a clearly superior option).
+The score is the EXTERNAL landed_rate over fixed evaluation episodes; ties go to shorter
+episodes. Priorities in order:
+1. Landed rate — the policy must actually fly to the target and settle inside it.
+2. Episode length — reach the target faster.
+3. Robustness — the evaluator adds small observation noise; train for it.
+4. Training speed — stay well inside the time limit; do not repeat failed approaches from
+   PAST ATTEMPTS unless you can explain why this variant fixes the failure.
 
 Rules:
-- Do not change the CLI contract or output format.
-- Do not add external dependencies.
-- Keep `cargo test` passing; add tests if useful.
+- Do not change the env contract, the checkpoint format, or the dependency list.
+- Honor all environment variables (especially CKPT_OUT and the time budget).
 - Return the JSON object with ALL files of the crate, including unchanged files.
 "#,
         eval.compiles,
-        eval.tests_passed,
-        eval.correct,
-        eval.task_score,
-        eval.latency_ms,
+        eval.trained,
+        eval.landed_rate,
+        eval.mean_len,
+        eval.train_secs,
+        eval.eval_secs,
         eval.note,
         history,
         plan,
@@ -128,29 +133,29 @@ COMPILER DIAGNOSTICS:
 CURRENT SOURCE:
 {}
 
-Fix the compilation errors. Keep the intended behavior and output format intact. Do not remove functionality.
+Fix the compilation errors. Keep the training behavior and the environment/checkpoint contract intact. Do not remove functionality.
 Return the JSON object with ALL files of the crate, including unchanged files.
 "#,
         diagnostics, source
     )
 }
 
-pub fn test_fix(source: &str, test_output: &str) -> String {
+pub fn train_fix(source: &str, failure_note: &str) -> String {
     format!(
-        r#"The candidate crate compiles but its tests fail.
+        r#"The candidate crate compiles, but its training run did not produce a usable policy.
 
-TEST OUTPUT:
+FAILURE REPORT (exit output tail / timeout details):
 {}
 
 CURRENT SOURCE:
 {}
 
-Fix the code so that all tests pass. The required output format is exactly:
-one prime number per line, ascending, from 2 up to and including the bound N from the input file.
-If a test encodes a wrong expectation, fix the test.
+Fix the training program so that it: connects to its in-process sim servers, completes its
+updates, writes an RSP1 checkpoint to CKPT_OUT, and exits cleanly. Keep the environment
+contract and checkpoint format intact.
 Return the JSON object with ALL files of the crate, including unchanged files.
 "#,
-        test_output, source
+        failure_note, source
     )
 }
 

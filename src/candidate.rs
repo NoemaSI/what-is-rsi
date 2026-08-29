@@ -6,44 +6,51 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Evaluation {
     pub compiles: bool,
-    pub tests_passed: bool,
-    pub correct: bool,
-    pub task_score: f64,
-    pub latency_ms: f64,
+    pub trained: bool,
+    pub landed_rate: f64,
+    pub mean_len: f64,
+    pub train_secs: f64,
+    pub eval_secs: f64,
     pub note: String,
 }
 
 impl Evaluation {
-    pub fn stuck_at_compile() -> Self {
-        Self {
-            compiles: false,
-            tests_passed: false,
-            correct: false,
-            task_score: 0.0,
-            latency_ms: 0.0,
-            note: "stuck at compile stage".into(),
+    /// Scalar fitness: landing rate dominates, shorter episodes break ties.
+    pub fn score(&self) -> f64 {
+        if self.trained {
+            self.landed_rate * 1000.0 - self.mean_len
+        } else {
+            0.0
         }
     }
 
-    pub fn stuck_at_test() -> Self {
+    fn zeros(note: &str) -> Self {
         Self {
             compiles: true,
-            tests_passed: false,
-            correct: false,
-            task_score: 0.0,
-            latency_ms: 0.0,
-            note: "stuck at test stage".into(),
+            trained: false,
+            landed_rate: 0.0,
+            mean_len: 0.0,
+            train_secs: 0.0,
+            eval_secs: 0.0,
+            note: note.into(),
         }
+    }
+
+    pub fn stuck_at_compile() -> Self {
+        Self {
+            compiles: false,
+            ..Self::zeros("stuck at compile stage")
+        }
+    }
+
+    pub fn stuck_at_train() -> Self {
+        Self::zeros("stuck at train stage")
     }
 
     pub fn error_note(note: &str) -> Self {
         Self {
             compiles: false,
-            tests_passed: false,
-            correct: false,
-            task_score: 0.0,
-            latency_ms: 0.0,
-            note: note.into(),
+            ..Self::zeros(note)
         }
     }
 }
@@ -53,6 +60,9 @@ pub struct Candidate {
     pub dir: PathBuf,
     pub parent_id: Option<u32>,
     pub evaluation: Option<Evaluation>,
+    /// Absolute path to the sim-server crate; injected into the candidate's Cargo.toml
+    /// so the candidate builds no matter where the workspace lives.
+    pub sim_server_path: PathBuf,
 }
 
 /// One entry in the experiment log: what was tried and what happened.
@@ -76,6 +86,7 @@ impl Candidate {
         id: u32,
         source_dir: &Path,
         parent_id: Option<u32>,
+        sim_server_path: &Path,
     ) -> Result<Self> {
         let dir = gen_root.join(format!("{id:04}"));
         if dir.exists() {
@@ -85,12 +96,44 @@ impl Candidate {
         fs::create_dir_all(&dir)
             .with_context(|| format!("creating dir {}", dir.display()))?;
         copy_dir(source_dir, &dir)?;
-        Ok(Self {
+        let this = Self {
             id,
             dir,
             parent_id,
             evaluation: None,
-        })
+            sim_server_path: sim_server_path.to_path_buf(),
+        };
+        this.rewrite_sim_dep()?;
+        Ok(this)
+    }
+
+    /// Force `sim-server = { path = "<absolute>" }` in the candidate's Cargo.toml.
+    pub fn rewrite_sim_dep(&self) -> Result<()> {
+        let manifest = self.dir.join("Cargo.toml");
+        if !manifest.exists() || self.sim_server_path.as_os_str().is_empty() {
+            return Ok(());
+        }
+        let text = fs::read_to_string(&manifest)?;
+        let replacement = format!("sim-server = {{ path = \"{}\" }}", self.sim_server_path.display());
+        let mut changed = false;
+        let lines: Vec<String> = text
+            .lines()
+            .map(|line| {
+                let t = line.trim_start();
+                if t.starts_with("sim-server") || t.starts_with("sim_server") {
+                    changed = true;
+                    replacement.clone()
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect();
+        if changed {
+            let mut out = lines.join("\n");
+            out.push('\n');
+            fs::write(&manifest, out)?;
+        }
+        Ok(())
     }
 
     /// Apply an LLM JSON response that maps file paths to full file contents.
@@ -125,6 +168,8 @@ impl Candidate {
                 .with_context(|| format!("writing {}", target.display()))?;
             println!("    [apply] wrote {path} ({} bytes)", content.len());
         }
+        // The LLM may rewrite Cargo.toml; re-pin the sim-server path dependency.
+        self.rewrite_sim_dep()?;
         Ok(())
     }
 
@@ -163,7 +208,11 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy().to_string();
-        if name == "target" || name == "evaluation.json" {
+        if name == "target"
+            || name == "evaluation.json"
+            || name == "train.log"
+            || name.ends_with(".ckpt")
+        {
             continue;
         }
         let from = entry.path();

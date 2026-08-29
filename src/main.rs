@@ -7,6 +7,7 @@ mod supervisor;
 mod validator;
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use factory::init_agent;
 
@@ -15,6 +16,21 @@ fn env_or(key: &str, default: u32) -> u32 {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(default)
+}
+
+fn env_or_f64(key: &str, default: f64) -> f64 {
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+fn env_path(key: &str, default: PathBuf) -> PathBuf {
+    let p = match std::env::var(key) {
+        Ok(v) => PathBuf::from(v),
+        Err(_) => default,
+    };
+    p.canonicalize().unwrap_or(p)
 }
 
 fn env_required(key: &str) -> anyhow::Result<String> {
@@ -29,19 +45,44 @@ async fn main() -> anyhow::Result<()> {
 
     let agent = init_agent(&base_url, &api_key, &model, prompts::system())?;
 
+    // The rsi repo root (contains crates/rl-eval and models/). Default assumes the
+    // harness runs from crates/what-is-rsi.
+    let repo_root = env_path("RWSI_REPO_ROOT", PathBuf::from("../.."));
+    let workspace = env_path("RWSI_WORKSPACE", PathBuf::from("workspace"));
+
+    let workers = env_or("RWSI_WORKERS", 4);
+
     let cfg = supervisor::SupervisorConfig {
-        gen_root: PathBuf::from("workspace/gen"),
-        baseline_dir: PathBuf::from("workspace/baseline"),
-        input_file: PathBuf::from("workspace/input/primes.txt"),
-        expected: PathBuf::from("workspace/expected/expected.txt"),
+        gen_root: workspace.join("gen"),
+        baseline_dir: env_path("RWSI_BASELINE", PathBuf::from("baseline")),
+        sim_server_path: repo_root.join("crates/sim-server"),
+        eval: evaluator::EvalConfig {
+            repo_root: repo_root.clone(),
+            scene: env_path("RWSI_SCENE", repo_root.join("models/demo_3ac.xml")),
+            base_port: env_or("RWSI_BASE_PORT", 9700) as u16,
+            workers,
+            updates: env_or("RWSI_UPDATES", 200),
+            batch: env_or("RWSI_BATCH", 1024),
+            train_timeout: Duration::from_secs(env_or("RWSI_TRAIN_TIMEOUT", 900) as u64),
+            eval_episodes: env_or("RWSI_EVAL_EPISODES", 32),
+            eval_seed: env_or("RWSI_EVAL_SEED", 1234) as u64,
+            eval_noise: env_or_f64("RWSI_EVAL_NOISE", 0.1),
+            eval_timeout: Duration::from_secs(env_or("RWSI_EVAL_TIMEOUT", 300) as u64),
+        },
         max_generations: env_or("RWSI_GENS", 10),
         max_fix_attempts: env_or("RWSI_FIXES", 3),
         token_budget: env_or("RWSI_TOKENS", 100_000),
     };
 
     println!(
-        "supervisor: gens={} fixes={} token_budget={}",
-        cfg.max_generations, cfg.max_fix_attempts, cfg.token_budget
+        "supervisor: gens={} fixes={} token_budget={} workers={} updates={} batch={} scene={}",
+        cfg.max_generations,
+        cfg.max_fix_attempts,
+        cfg.token_budget,
+        cfg.eval.workers,
+        cfg.eval.updates,
+        cfg.eval.batch,
+        cfg.eval.scene.display()
     );
 
     supervisor::run(agent, cfg).await
