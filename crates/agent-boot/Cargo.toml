@@ -1,0 +1,18 @@
+[package]
+name = "agent-boot"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rig = { version = "0.41.0" }
+rig-agent = "0.41.0"
+rig-core = { version = "0.41.0", features=["test-utils"] }
+tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "time", "process"] }
+anyhow = "1"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2.0.20"
+reloaded-code-core = { version = "0.3.0", path = "../noema_support/ReloadedCode/src/reloaded-code-core" }
+reloaded-code-serdesai = { version = "0.3.0", path = "../noema_support/ReloadedCode/src/reloaded-code-serdesai" }
+serdes-ai = "0.2.6"
