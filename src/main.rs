@@ -53,6 +53,11 @@ async fn main() -> anyhow::Result<()> {
     let workers = env_or("RWSI_WORKERS", 4);
 
     let cfg = supervisor::SupervisorConfig {
+        boot: supervisor::BootConfig {
+            base_url: base_url.clone(),
+            api_key: api_key.clone(),
+            model: model.clone(),
+        },
         gen_root: workspace.join("gen"),
         baseline_dir: env_path("RWSI_BASELINE", PathBuf::from("baseline")),
         pinned_deps: vec![

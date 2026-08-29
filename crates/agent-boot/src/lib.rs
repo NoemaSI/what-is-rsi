@@ -74,7 +74,7 @@ pub async fn reply_stream(agent_bootstrap: &AgentBootstrap, prompt: String) -> a
             MultiTurnStreamItem::ModelTurnRetried { turn } => {
                 eprintln!("[model turn retried] {turn}");
             }
-            MultiTurnStreamItem::FinalResponse(_) => {
+            MultiTurnStreamItem::FinalResponse(x) => {
                 eprintln!("\n[turn completed]");
             }
             _ => {

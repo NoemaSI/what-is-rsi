@@ -2,10 +2,14 @@ use crate::candidate::{AttemptRecord, Candidate, Evaluation};
 use crate::evaluator::{self, EvalConfig};
 use crate::prompts;
 use crate::validator;
+use agent_boot::bootstrap::AgentBootstrap;
 use anyhow::Result;
-use rig::agent::Agent;
+use futures::StreamExt;
+use rig::agent::{Agent, MultiTurnStreamItem};
 use rig::completion::Prompt;
+use rig::prelude::StreamingPrompt;
 use rig::providers::openai::GenericCompletionModel;
+use rig::streaming::StreamedAssistantContent;
 use std::path::PathBuf;
 
 const MIN_CALL_RESERVE: u32 = 2_000;
@@ -33,7 +37,15 @@ impl TokenLedger {
     }
 }
 
+/// Connection settings used to (re)boot the coder subagent each generation.
+pub struct BootConfig {
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+}
+
 pub struct SupervisorConfig {
+    pub boot: BootConfig,
     pub gen_root: PathBuf,
     pub baseline_dir: PathBuf,
     /// Frozen harness path dependencies (dep name, absolute path) injected into every
@@ -105,23 +117,7 @@ pub async fn run(agent: Agent<GenericCompletionModel>, cfg: SupervisorConfig) ->
         };
         println!("[gen {gen_id}] plan: {plan}");
 
-        // 2. Propose improvement
-        let source = current.source_text()?;
-        let improvement_prompt = prompts::improvement(&source, &current_eval, &history_str, &plan);
-        let proposal = match llm_call(&agent, &mut ledger, &improvement_prompt).await {
-            Ok(p) => p,
-            Err(e) => {
-                println!("[gen {gen_id}] LLM call failed: {e} — stopping");
-                history.push(AttemptRecord {
-                    gen_id,
-                    plan,
-                    outcome: format!("LLM error: {e}"),
-                });
-                break;
-            }
-        };
-
-        // 3. Materialize new candidate
+        // 2. Materialize new candidate (old source injected by the copy)
         let mut candidate = Candidate::materialize(
             &cfg.gen_root,
             gen_id,
@@ -130,44 +126,27 @@ pub async fn run(agent: Agent<GenericCompletionModel>, cfg: SupervisorConfig) ->
             &cfg.pinned_deps,
         )?;
 
-        // 4. Apply proposal (with one retry on malformed JSON)
-        match candidate.apply_source(&proposal) {
-            Ok(()) => {}
+        // 3. Boot the coder subagent inside the candidate dir; it edits files in place
+        let task = prompts::boot_task(&current_eval, &history_str, &plan);
+        let summary = match boot_improve(&cfg.boot, &candidate, &mut ledger, &task).await {
+            Ok(s) => s,
             Err(e) => {
-                println!("[gen {gen_id}] proposal invalid: {e} — retrying once");
-                if ledger.exhausted() {
-                    println!("[gen {gen_id}] budget exhausted before retry — skipping");
-                    history.push(AttemptRecord {
-                        gen_id,
-                        plan,
-                        outcome: format!("invalid JSON: {e}"),
-                    });
-                    continue;
-                }
-                let retry_prompt = prompts::repair_instruction(&proposal, &e.to_string());
-                let retry = match llm_call(&agent, &mut ledger, &retry_prompt).await {
-                    Ok(r) => r,
-                    Err(e2) => {
-                        println!("[gen {gen_id}] retry LLM call failed: {e2} — skipping");
-                        history.push(AttemptRecord {
-                            gen_id,
-                            plan,
-                            outcome: format!("invalid JSON, retry LLM error: {e2}"),
-                        });
-                        continue;
-                    }
-                };
-                if let Err(e2) = candidate.apply_source(&retry) {
-                    println!("[gen {gen_id}] retry still invalid: {e2} — skipping");
-                    history.push(AttemptRecord {
-                        gen_id,
-                        plan,
-                        outcome: format!("invalid JSON (retry too): {e2}"),
-                    });
-                    continue;
-                }
+                println!("\n[gen {gen_id}] subagent failed: {e} — skipping");
+                let eval = Evaluation::error_note(&format!("subagent error: {e}"));
+                let _ = candidate.persist(&eval);
+                history.push(AttemptRecord {
+                    gen_id,
+                    plan,
+                    outcome: format!("subagent error: {e}"),
+                });
+                continue;
             }
-        }
+        };
+        let head: String = summary.trim().chars().take(300).collect();
+        println!("[gen {gen_id}] subagent finished: {head}");
+
+        // The subagent may have rewritten Cargo.toml; re-pin the frozen path deps.
+        candidate.rewrite_pinned_deps()?;
 
         // 5. Validate (inner compile / train+eval loop)
         let outcome = match validator::validate(
@@ -270,6 +249,60 @@ fn outcome_line(eval: &Evaluation) -> String {
     } else {
         format!("not trained: {}", eval.note)
     }
+}
+
+/// Boot an agent-boot coder subagent in the candidate's directory and let it
+/// implement the improvement directly on the files. Streams its output and charges
+/// token usage (from the final response) to the shared ledger.
+pub async fn boot_improve(
+    boot_cfg: &BootConfig,
+    candidate: &Candidate,
+    ledger: &mut TokenLedger,
+    task: &str,
+) -> Result<String> {
+    let agent_boot = AgentBootstrap::builder(candidate.dir.clone())
+        .base_url(&boot_cfg.base_url)
+        .api_key(&boot_cfg.api_key)
+        .model(&boot_cfg.model)
+        .build()?;
+    println!("[boot] coder subagent in {}", agent_boot.work_dir.display());
+
+    let agent = agent_boot.agent.clone();
+    let mut stream = agent.stream_prompt(task).await;
+    let mut text = String::new();
+
+    while let Some(item) = stream.next().await {
+        match item? {
+            MultiTurnStreamItem::StreamAssistantItem(content) => match content {
+                StreamedAssistantContent::Text(delta) => {
+                    print!("{}", delta.text);
+                    text.push_str(&delta.text);
+                }
+                StreamedAssistantContent::ToolCallDelta { content, .. } => {
+                    eprintln!("[tool-call delta] {content:?}");
+                }
+                _ => {}
+            },
+            MultiTurnStreamItem::ToolExecutionCommitted { internal_call_id, .. } => {
+                println!("  [subagent tool {internal_call_id} done]");
+            }
+            MultiTurnStreamItem::FinalResponse(resp) => {
+                let usage = resp.usage();
+                let in_tok = usage.input_tokens as u32;
+                let out_tok = usage.output_tokens as u32;
+                ledger.charge(in_tok, out_tok);
+                println!(
+                    "\n  [subagent llm] {} in / {} out  (total {}/{})",
+                    in_tok,
+                    out_tok,
+                    ledger.used,
+                    ledger.budget
+                );
+            }
+            _ => {}
+        }
+    }
+    Ok(text)
 }
 
 pub async fn llm_call(

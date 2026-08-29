@@ -46,6 +46,7 @@ pub async fn validate(
         if ledger.exhausted() {
             break;
         }
+        panic!("we need to integrate the boot_agent here, exit!!!");
         let diags = compiler::format_diagnostics(&r.diagnostics);
         let source = candidate.source_text()?;
         let fix = llm_call(agent, ledger, &prompts::compile_fix(&source, &diags)).await?;
