@@ -2,6 +2,7 @@
 /workspace/*
 !/workspace/baseline/
 /workspace/baseline/target/
+/baseline/target/
 !/workspace/input/
 !/workspace/expected/
 /support
