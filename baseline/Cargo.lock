@@ -2045,10 +2045,8 @@ name = "rl_task"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "serde",
- "serde_json",
+ "mujoco-client",
  "sim-server",
- "tungstenite",
 ]
 
 [[package]]

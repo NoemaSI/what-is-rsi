@@ -60,9 +60,10 @@ pub struct Candidate {
     pub dir: PathBuf,
     pub parent_id: Option<u32>,
     pub evaluation: Option<Evaluation>,
-    /// Absolute path to the sim-server crate; injected into the candidate's Cargo.toml
-    /// so the candidate builds no matter where the workspace lives.
-    pub sim_server_path: PathBuf,
+    /// Harness-owned path dependencies (e.g. sim-server, mujoco-client) pinned to
+    /// absolute paths in the candidate's Cargo.toml so it builds wherever the
+    /// workspace lives. These are frozen infrastructure the agent must not edit.
+    pub pinned_deps: Vec<(String, PathBuf)>,
 }
 
 /// One entry in the experiment log: what was tried and what happened.
@@ -86,7 +87,7 @@ impl Candidate {
         id: u32,
         source_dir: &Path,
         parent_id: Option<u32>,
-        sim_server_path: &Path,
+        pinned_deps: &[(String, PathBuf)],
     ) -> Result<Self> {
         let dir = gen_root.join(format!("{id:04}"));
         if dir.exists() {
@@ -101,31 +102,33 @@ impl Candidate {
             dir,
             parent_id,
             evaluation: None,
-            sim_server_path: sim_server_path.to_path_buf(),
+            pinned_deps: pinned_deps.to_vec(),
         };
-        this.rewrite_sim_dep()?;
+        this.rewrite_pinned_deps()?;
         Ok(this)
     }
 
-    /// Force `sim-server = { path = "<absolute>" }` in the candidate's Cargo.toml.
-    pub fn rewrite_sim_dep(&self) -> Result<()> {
+    /// Force `<dep> = { path = "<absolute>" }` for every pinned dependency in the
+    /// candidate's Cargo.toml.
+    pub fn rewrite_pinned_deps(&self) -> Result<()> {
         let manifest = self.dir.join("Cargo.toml");
-        if !manifest.exists() || self.sim_server_path.as_os_str().is_empty() {
+        if !manifest.exists() || self.pinned_deps.is_empty() {
             return Ok(());
         }
         let text = fs::read_to_string(&manifest)?;
-        let replacement = format!("sim-server = {{ path = \"{}\" }}", self.sim_server_path.display());
         let mut changed = false;
         let lines: Vec<String> = text
             .lines()
             .map(|line| {
                 let t = line.trim_start();
-                if t.starts_with("sim-server") || t.starts_with("sim_server") {
-                    changed = true;
-                    replacement.clone()
-                } else {
-                    line.to_string()
+                for (dep, path) in &self.pinned_deps {
+                    let alt = dep.replace('-', "_");
+                    if t.starts_with(dep.as_str()) || t.starts_with(&alt) {
+                        changed = true;
+                        return format!("{dep} = {{ path = \"{}\" }}", path.display());
+                    }
                 }
+                line.to_string()
             })
             .collect();
         if changed {
@@ -168,8 +171,8 @@ impl Candidate {
                 .with_context(|| format!("writing {}", target.display()))?;
             println!("    [apply] wrote {path} ({} bytes)", content.len());
         }
-        // The LLM may rewrite Cargo.toml; re-pin the sim-server path dependency.
-        self.rewrite_sim_dep()?;
+        // The LLM may rewrite Cargo.toml; re-pin the frozen path dependencies.
+        self.rewrite_pinned_deps()?;
         Ok(())
     }
 

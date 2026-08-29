@@ -32,7 +32,6 @@ use anyhow::{Context, Result};
 
 mod env;
 mod mlp;
-mod mujoco_client;
 mod ppo;
 
 use env::{ACT_DIM, LandingEnv, OBS_DIM};

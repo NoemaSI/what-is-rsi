@@ -55,7 +55,10 @@ async fn main() -> anyhow::Result<()> {
     let cfg = supervisor::SupervisorConfig {
         gen_root: workspace.join("gen"),
         baseline_dir: env_path("RWSI_BASELINE", PathBuf::from("baseline")),
-        sim_server_path: repo_root.join("crates/sim-server"),
+        pinned_deps: vec![
+            ("sim-server".to_string(), repo_root.join("crates/sim-server")),
+            ("mujoco-client".to_string(), repo_root.join("crates/mujoco-client")),
+        ],
         eval: evaluator::EvalConfig {
             repo_root: repo_root.clone(),
             scene: env_path("RWSI_SCENE", repo_root.join("models/demo_3ac.xml")),

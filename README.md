@@ -18,6 +18,37 @@ RWSI_GENS=2 RWSI_FIXES=2 RWSI_TOKENS=20000 cargo run --release
 - `RWSI_FIXES` — max inner-loop fix attempts per stage (default 3)
 - `RWSI_TOKENS` — total token budget (default 100000)
 
+## Manually running a candidate
+
+Train a materialized candidate (e.g. `workspace/gen/0001`) by hand, from
+`crates/what-is-rsi/workspace/gen/0001`:
+
+```bash
+MUJOCO_DYNAMIC_LINK_DIR=/Users/korny/Dev/MYZEL/rwrsi/sim-server \
+WORKERS=2 UPDATES=10 BATCH=1024 BASE_PORT=9800 \
+SCENE=/Users/korny/Dev/MYZEL/rwrsi/rsi/models/demo_3ac.xml \
+SEED=0 CKPT_OUT=policy.ckpt \
+cargo run --release
+```
+
+Then score the produced checkpoint with the fixed evaluator, from the repo root
+(`crates/what-is-rsi/../..`):
+
+```bash
+MUJOCO_DYNAMIC_LINK_DIR=/Users/korny/Dev/MYZEL/rwrsi/sim-server \
+CKPT=$PWD/crates/what-is-rsi/workspace/gen/0001/policy.ckpt \
+SCENE=$PWD/models/demo_3ac.xml PORT=9900 EPISODES=32 \
+cargo run --release -q -p rl-eval
+```
+
+Notes:
+- Always launch with `cargo run --release`, never the bare binary — cargo injects
+  the mujoco dylib path (running `./target/release/rl_task` directly fails with a
+  `dyld: Library not loaded: @rpath/mujoco...` error).
+- Pick free `BASE_PORT` / `PORT` values that don't collide with a running loop.
+- The evaluator prints one JSON line, e.g.
+  `{"episodes":32,"landed":28,"landed_rate":0.875,"mean_len":41.2,"eval_secs":0.4}`.
+
 ```text
 […]
 

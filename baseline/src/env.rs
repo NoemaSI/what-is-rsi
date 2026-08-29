@@ -5,7 +5,7 @@
 //! either works) so it comes to rest inside the target disc on the floor.
 
 use anyhow::Result;
-use crate::mujoco_client::{SimulationClient, State};
+use mujoco_client::{SimulationClient, State};
 
 /// Observation size: qpos(7: xyz + quat) ++ qvel(6: lin + ang) ++ prev_ctrl(3).
 pub const OBS_DIM: usize = 16;

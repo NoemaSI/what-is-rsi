@@ -15,8 +15,10 @@ a floating object onto a target in a fixed MuJoCo scene, run by an in-process si
 Hard constraints on the generated code:
 - Keep the package name "rl_task". It must build with `cargo build --release` and run via
   `cargo run --release`.
-- Allowed dependencies: ONLY what Cargo.toml already declares (anyhow, serde, serde_json,
-  tungstenite, sim-server). Do NOT add or remove dependencies. Never change the sim-server line.
+- Allowed dependencies: ONLY what Cargo.toml already declares (anyhow, sim-server,
+  mujoco-client). Do NOT add or remove dependencies. Never change the sim-server or
+  mujoco-client lines — they are harness-owned path dependencies. The wire protocol
+  lives in the mujoco-client crate; you cannot see or edit it.
 - Read configuration from these environment variables (defaults shown):
     WORKERS=4        number of parallel simulation servers
     UPDATES=200      PPO updates to run
@@ -27,7 +29,7 @@ Hard constraints on the generated code:
     CKPT_OUT=<path>  where to write the final policy checkpoint
 - Start WORKERS sim servers IN-PROCESS on background threads with
   sim_server::sim_server::run_server(Some(scene.into()), port, false) for ports
-  BASE_PORT..BASE_PORT+WORKERS-1, then connect with the vendored mujoco_client over
+  BASE_PORT..BASE_PORT+WORKERS-1, then connect with the mujoco-client crate over
   ws://127.0.0.1:PORT. Never spawn external processes or binaries.
 - The environment protocol is FIXED: 16-dim observations, 3-dim actions (see src/env.rs).
   Do not change OBS_DIM, ACT_DIM, or the wire protocol.

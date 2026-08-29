@@ -36,7 +36,9 @@ impl TokenLedger {
 pub struct SupervisorConfig {
     pub gen_root: PathBuf,
     pub baseline_dir: PathBuf,
-    pub sim_server_path: PathBuf,
+    /// Frozen harness path dependencies (dep name, absolute path) injected into every
+    /// candidate Cargo.toml (e.g. sim-server, mujoco-client).
+    pub pinned_deps: Vec<(String, PathBuf)>,
     pub eval: EvalConfig,
     pub max_generations: u32,
     pub max_fix_attempts: u32,
@@ -53,13 +55,8 @@ pub async fn run(agent: Agent<GenericCompletionModel>, cfg: SupervisorConfig) ->
     );
 
     // Generation 0: baseline
-    let mut current = Candidate::materialize(
-        &cfg.gen_root,
-        0,
-        &cfg.baseline_dir,
-        None,
-        &cfg.sim_server_path,
-    )?;
+    let mut current =
+        Candidate::materialize(&cfg.gen_root, 0, &cfg.baseline_dir, None, &cfg.pinned_deps)?;
     let mut current_eval = evaluator::run_candidate(&current, 0, &cfg.eval).await?;
     current.persist(&current_eval)?;
     println!(
@@ -130,7 +127,7 @@ pub async fn run(agent: Agent<GenericCompletionModel>, cfg: SupervisorConfig) ->
             gen_id,
             &current.dir,
             Some(current.id),
-            &cfg.sim_server_path,
+            &cfg.pinned_deps,
         )?;
 
         // 4. Apply proposal (with one retry on malformed JSON)
