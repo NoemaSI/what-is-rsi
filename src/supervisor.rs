@@ -151,7 +151,7 @@ pub async fn run(agent: Agent<GenericCompletionModel>, cfg: SupervisorConfig) ->
         // 5. Validate (inner compile / train+eval loop)
         let outcome = match validator::validate(
             &mut candidate,
-            &agent,
+            &cfg.boot,
             &mut ledger,
             cfg.max_fix_attempts,
             &cfg.eval,
